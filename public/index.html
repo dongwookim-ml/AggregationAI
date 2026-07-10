@@ -405,6 +405,18 @@
   button#send:active { transform: translateY(1px); }
   button#send:disabled { opacity: .4; cursor: default; }
   .composer .hint { max-width: 920px; margin: 8px auto 0; font-size: 12px; color: var(--muted); text-align: center; }
+  .consensus-bar { max-width: 920px; margin: 10px auto 0; display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 13px; color: var(--muted); }
+  .consensus-bar .cns-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
+  .consensus-bar input[type=checkbox] { width: 15px; height: 15px; cursor: pointer; accent-color: #4a4ab0; }
+  .consensus-bar .cns-judge { font: inherit; font-size: 13px; padding: 2px 6px; border: 1px solid #dcdce4; border-radius: 8px; background: var(--card); color: var(--ink); cursor: pointer; }
+  .consensus-block { border: 1px solid #d7d9e6; background: #f6f7ff; border-radius: 14px; padding: 14px 16px; margin: 4px 0 10px; }
+  .consensus-block .cns-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .cns-badge { font-size: 11px; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; color: #4a4ab0; background: #e7e7ff; padding: 2px 8px; border-radius: 999px; }
+  .cns-by-label { font-size: 12px; color: var(--muted); }
+  .consensus-block .cns-body { font-size: 15px; line-height: 1.6; }
+  .individuals-toggle { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 8px; padding: 5px 12px; border: 1px solid #dcdce4; border-radius: 999px; background: var(--card); color: #6a6a75; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .individuals-toggle:hover { background: #f1f1f5; color: #333; }
+  .individuals.collapsed { display: none; }
 
   /* Drag-and-drop overlay */
   #dropOverlay {
@@ -478,6 +490,11 @@
   body.dark .selection-bar { background: #211f2e; border-color: #38314f; color: #c7c1da; }
   body.dark .selection-bar .sel-sum { color: #a99fce; }
   body.dark .composer-notice { background: #33222a; border-color: #5a3a44; color: #eab6b6; }
+  body.dark .consensus-bar .cns-judge { background: #1e1e26; border-color: #34343f; color: #e8e8ef; }
+  body.dark .consensus-block { background: #1b1b2a; border-color: #34343f; }
+  body.dark .cns-badge { color: #c9c9ff; background: #2c2c50; }
+  body.dark .individuals-toggle { background: #24242c; border-color: #34343f; color: #b9b9c4; }
+  body.dark .individuals-toggle:hover { background: #2c2c35; color: #eee; }
   body.dark .humanized-body, body.dark .critique-body { color: #cfcfd8; }
   /* drop overlay */
   body.dark #dropOverlay .box { background: #1e1e26; color: #cfcfd8; border-color: #50506a; }
@@ -531,6 +548,10 @@
           </button>
           <button id="send">Send</button>
         </div>
+        <div class="consensus-bar" id="consensusBar">
+          <label class="cns-check" title="Fan out to all models, then have one model merge their answers into a single response"><input type="checkbox" id="consensusToggle"><span>Consensus</span></label>
+          <span class="cns-by" id="consensusByWrap">by <select id="consensusJudge" class="cns-judge" title="Which model writes the combined answer"></select></span>
+        </div>
         <div class="hint">Enter to send &middot; Shift+Enter for a new line &middot; @model to ask just one &middot; drag files in to attach</div>
       </div>
     </div>
@@ -565,6 +586,7 @@
           <div class="skill-provider">Standard mode</div>
           <ul>
             <li>Each prompt's three answers show full, side by side; ask again to continue.</li>
+            <li><b>Consensus</b> (checkbox under the prompt box): all models still answer, then one model you pick (<b>by …</b>) merges them into a single combined answer shown on top. The individual answers fold away behind <b>Show the N individual answers</b>. Saved with the chat.</li>
             <li><b>✓</b> on an answer makes the next prompt build on that one answer (all models continue from it); click again to clear.</li>
             <li>Per answer (icons): copy, <b>regenerate</b> (re-run this answer in place), <b>!</b> criticize (others critique it), humanize, <b>×</b> delete. <b>×</b> on the prompt deletes the whole turn.</li>
             <li><b>Compare answers</b> / <b>Criticize</b> (under the row): each opens a popup, then on close shows it inline. <b>Criticize</b> has the other models critique every answer, so each card shows the others' critiques of it (labeled by who wrote them); the synthesis sits below the answers.</li>
@@ -826,6 +848,7 @@ async function init() {
   defaultModels = s.defaultModels || MODELS.map((m) => m.id);
   serviceModels = s.models || {};
   customInstructions = s.customInstructions || '';
+  initConsensusControls();
   await loadSidebar();
   checkVersion();
   const cid = new URLSearchParams(location.search).get('conv');
@@ -1176,7 +1199,31 @@ function rebindSlots() {
 
 // Render the current conversation in its mode: a tree node graph, or the classic
 // linear stack of three-pane rows.
-function render() { convModel.mode === 'tree' ? renderTree() : renderLinear(); updateCritToggle(); }
+function render() { convModel.mode === 'tree' ? renderTree() : renderLinear(); updateCritToggle(); updateConsensusBar(); }
+
+// Consensus mode (Standard/linear chats only): all models answer, then one
+// chosen "judge" merges their answers into a single response. The composer bar
+// hides in tree mode; the judge picker hides until the box is checked.
+function updateConsensusBar() {
+  const bar = document.getElementById('consensusBar');
+  if (!bar) return;
+  bar.style.display = convModel.mode === 'linear' ? 'flex' : 'none';
+  document.getElementById('consensusByWrap').style.display = document.getElementById('consensusToggle').checked ? 'inline' : 'none';
+}
+const consensusOn = () => convModel.mode === 'linear' && document.getElementById('consensusToggle').checked;
+
+function initConsensusControls() {
+  const sel = document.getElementById('consensusJudge');
+  sel.innerHTML = MODELS.map((m) => `<option value="${m.id}">${MODEL_SHORT[m.id] || m.label}</option>`).join('');
+  const savedJudge = localStorage.getItem('prism.consensusJudge');
+  sel.value = (savedJudge && MODELS.some((m) => m.id === savedJudge)) ? savedJudge
+    : (MODELS.some((m) => m.id === 'claude') ? 'claude' : (MODELS[0] || {}).id || '');
+  const chk = document.getElementById('consensusToggle');
+  chk.checked = localStorage.getItem('prism.consensus') === '1';
+  chk.addEventListener('change', () => { localStorage.setItem('prism.consensus', chk.checked ? '1' : '0'); updateConsensusBar(); });
+  sel.addEventListener('change', () => localStorage.setItem('prism.consensusJudge', sel.value));
+  updateConsensusBar();
+}
 
 const CHECK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="8.5 12.5 11 15 16 9"/></svg>';
 
@@ -1209,17 +1256,49 @@ function linearTurnEl(group) {
   tdel.className = 'turn-del'; tdel.title = 'Delete this prompt and its answers'; tdel.textContent = '×';
   tdel.onclick = () => deleteGroup(group.id);
   user.appendChild(tdel);
+  turn.appendChild(user);
+
+  const hasConsensus = group.consensus && group.consensus.text && group.consensus.text.trim();
+
+  // The combined answer goes above the individual answers, which fold away.
+  if (hasConsensus) {
+    const by = normModel(group.consensus.by);
+    const block = document.createElement('div');
+    block.className = 'consensus-block';
+    block.dataset.id = by;
+    const head = document.createElement('div'); head.className = 'cns-head';
+    head.innerHTML = `<span class="cns-badge">Consensus</span><span class="cns-by-label">by ${MODEL_SHORT[by] || group.consensus.by}</span>`;
+    const cbody = document.createElement('div'); cbody.className = 'assistant cns-body';
+    block.append(head, cbody);
+    turn.appendChild(block);
+    renderInto(cbody, group.consensus.text, false);
+  }
+
   const responses = document.createElement('div'); responses.className = 'responses';
-  turn.append(user, responses);
   for (const n of group.nodes) responses.appendChild(linearCardEl(n, group));
+
+  // Without consensus the answers sit directly in the turn; with it they go in a
+  // collapsible wrapper toggled by a button.
+  let container = turn;
+  if (hasConsensus) {
+    const wrap = document.createElement('div'); wrap.className = 'individuals collapsed';
+    const toggle = document.createElement('button'); toggle.className = 'individuals-toggle';
+    const n = group.nodes.length;
+    const setLbl = () => { toggle.textContent = wrap.classList.contains('collapsed') ? `Show the ${n} individual answer${n > 1 ? 's' : ''}` : 'Hide individual answers'; };
+    toggle.onclick = () => { wrap.classList.toggle('collapsed'); setLbl(); };
+    setLbl();
+    turn.append(toggle, wrap);
+    container = wrap;
+  }
+  container.appendChild(responses);
   if (group.nodes.length >= 2) {
     const bar = document.createElement('div'); bar.className = 'compare-bar';
     const cmp = document.createElement('button'); cmp.className = 'compare-btn'; cmp.textContent = 'Compare answers'; cmp.onclick = () => openSynthesisModal(group);
     const crt = document.createElement('button'); crt.className = 'compare-btn'; crt.textContent = 'Criticize'; crt.onclick = () => openCritiqueModal(group, null);
     bar.append(cmp, crt);
-    turn.appendChild(bar);
+    container.appendChild(bar);
   }
-  if (group.synthesis) renderSynthesis(turn, group.synthesis); // inline below the answers (linear)
+  if (group.synthesis) renderSynthesis(container, group.synthesis); // inline below the answers (linear)
   return turn;
 }
 
@@ -1465,12 +1544,12 @@ async function send() {
   pendingFiles = [];
   renderChips();
 
-  await runTurn({ prompt, targetIds, parentGroup, singleNodeId, withCritiques: false, files, attachments });
+  await runTurn({ prompt, targetIds, parentGroup, singleNodeId, withCritiques: false, files, attachments, consensus: consensusOn(), judge: document.getElementById('consensusJudge').value });
 }
 
 // Start one streamed turn: a new group continuing from the given parent(s), one
 // node per target model. Shared by a normal send and the revise action.
-async function runTurn({ prompt, targetIds, parentGroup, singleNodeId, withCritiques, files, attachments }) {
+async function runTurn({ prompt, targetIds, parentGroup, singleNodeId, withCritiques, files, attachments, consensus, judge }) {
   const btn = document.getElementById('send');
   btn.disabled = true;
   clearComposerNotice();
@@ -1522,7 +1601,62 @@ async function runTurn({ prompt, targetIds, parentGroup, singleNodeId, withCriti
     }
   }
   currentGroup = null;
+  // Consensus turn: once every model has answered, one judge merges them into a
+  // single response shown above the (now collapsible) individual answers.
+  if (consensus) {
+    const texts = groupTexts(group);
+    if (Object.values(texts).filter((t) => t && t.trim()).length >= 2) await runConsensus(group, judge);
+  }
   btn.disabled = false;
+}
+
+// Stream one judge model's combined answer into a consensus block at the top of
+// the turn, then persist it on the group and re-render so the individual answers
+// collapse behind an expander.
+async function runConsensus(group, judge) {
+  const turnEl = stream.querySelector(`.turn[data-group-id="${CSS.escape(group.id)}"]`);
+  if (!turnEl) return;
+  let block = turnEl.querySelector('.consensus-block');
+  if (!block) {
+    block = document.createElement('div');
+    block.className = 'consensus-block';
+    block.dataset.id = normModel(judge); // so renderInto styles Claude/Codex reasoning blocks as muted meta
+    block.innerHTML = `<div class="cns-head"><span class="cns-badge">Consensus</span><span class="cns-by-label">by ${MODEL_SHORT[normModel(judge)] || judge}</span></div><div class="assistant cns-body"></div>`;
+    turnEl.insertBefore(block, turnEl.querySelector('.responses'));
+  }
+  const body = block.querySelector('.cns-body');
+  body.innerHTML = LOADER;
+  block.scrollIntoView({ block: 'nearest' });
+
+  let collected = '';
+  try {
+    const res = await fetch('/consensus', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: group.prompt || '', responses: groupTexts(group), judge, conversationId: convModel.id, groupId: group.id, temporary }),
+    });
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
+        if (!line.trim()) continue;
+        const evt = JSON.parse(line);
+        if (evt.type === 'chunk') {
+          collected += evt.text;
+          const atBottom = conv.scrollHeight - conv.scrollTop - conv.clientHeight < 120;
+          renderInto(body, collected, false);
+          if (atBottom) conv.scrollTop = conv.scrollHeight;
+        }
+      }
+    }
+  } catch {}
+  group.consensus = { by: judge, text: collected.trim() };
+  render(); // linearTurnEl now renders the saved consensus and collapses the individual answers
 }
 
 // The answers (and their models) the next turn would continue from: a selected

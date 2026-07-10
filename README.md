@@ -38,6 +38,14 @@ Node/Express
 - **+ New tree chat** -> *Tree of thoughts*: a branching node graph (below).
 - A chat keeps the mode it was created in; a single chat is never both.
 
+**Consensus mode** (Standard chats, checkbox under the prompt box)
+- All models still answer, then one model you pick (**Consensus by …**) reads
+  their answers and writes a single combined response, shown on top.
+- The individual answers are hidden behind a **Show the N individual answers**
+  toggle, so you read one coherent answer unless you want the originals.
+- The judge can be Claude, Gemini, or ChatGPT; the choice is remembered. The
+  combined answer is saved with the chat like syntheses and critiques.
+
 **Tree of thoughts** (tree-mode chats)
 - The chat is drawn as a **node graph**: a dark prompt node is connected by lines
   to its answer cards, and a selected answer is connected to the follow-up it

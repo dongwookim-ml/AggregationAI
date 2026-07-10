@@ -646,6 +646,65 @@ app.post('/compare', (req, res) => {
   res.on('close', () => { if (!res.writableEnded) child.kill('SIGTERM'); });
 });
 
+// Consensus mode: one user-chosen "judge" model reads all of a prompt's answers
+// and writes a single coherent answer. Streamed like /criticize; saved on the
+// group as { by, text } so it survives reloads. The individual answers stay on
+// their nodes; the client hides them behind an expander.
+app.post('/consensus', (req, res) => {
+  const judge = req.body?.judge;
+  if (!MODELS[judge]) return res.status(400).json({ error: 'unknown judge model' });
+  const cfg = MODELS[judge];
+  const prompt = (req.body?.prompt || '').toString();
+  const responses = (req.body?.responses && typeof req.body.responses === 'object') ? req.body.responses : {};
+  const conversationId = req.body?.conversationId;
+  const groupId = req.body?.groupId || null;
+  const clean = (s) => String(s || '').replace(/\x1e/g, '\n').trim();
+  const parts = Object.entries(responses)
+    .filter(([id, t]) => MODELS[id] && clean(t))
+    .map(([id, t]) => `### ${MODELS[id].label.split(' ')[0]}\n${clean(t)}`).join('\n\n');
+  if (!parts) return res.status(400).json({ error: 'no responses' });
+
+  const cnsPrompt = `Several AI assistants independently answered the user's question. Write ONE clear, self-contained answer for the user that combines the best of all of them: keep what they agree on, reconcile or briefly note any real disagreement, and include any uniquely useful detail. Do not mention the assistants, do not compare them, and do not describe your process; just give the single best answer, in the same language as the answers. Markdown allowed.\n\nQuestion:\n${prompt || '(inferred from the answers)'}\n\nAnswers:\n${parts}`;
+
+  res.set({ 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
+  res.flushHeaders();
+  const emit = (obj) => res.write(JSON.stringify(obj) + '\n');
+
+  const serviceModels = loadSettings().models || {};
+  const child = spawn(cfg.cmd, cfg.args(cnsPrompt, { model: serviceModels[judge] }), { cwd: ensureScratch(), stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '', err = '', collected = '';
+  child.stdout.setEncoding('utf8'); // decode multibyte (UTF-8) across chunk boundaries
+  child.stdout.on('data', (d) => {
+    out += d.toString();
+    let nl;
+    while ((nl = out.indexOf('\n')) >= 0) {
+      const line = out.slice(0, nl); out = out.slice(nl + 1);
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      if (!cfg.parse) { collected += line + '\n'; emit({ type: 'chunk', text: line + '\n' }); continue; }
+      let parsed;
+      try { parsed = JSON.parse(trimmed); } catch { continue; }
+      const text = cfg.parse(parsed);
+      if (text) { collected += text; emit({ type: 'chunk', text }); }
+    }
+  });
+  child.stderr.on('data', (d) => { err += d.toString(); });
+  child.on('error', (e) => emit({ type: 'chunk', text: `[cannot start "${cfg.cmd}": ${e.message}]` }));
+  child.on('close', (code) => {
+    if (!cfg.parse && out.trim()) { collected += out; emit({ type: 'chunk', text: out }); }
+    if (code && code !== 0) { const hint = cliErrorHint(judge, err); emit({ type: 'chunk', text: `\n[couldn't summarize]${hint ? ' ' + hint : ` (exit ${code})`}` }); }
+    const text = collected.trim();
+    if (conversationId && groupId) {
+      const c = normalizeConv(loadConv(conversationId));
+      const g = c && findGroup(c, groupId);
+      if (g) { g.consensus = { by: judge, text }; c.updatedAt = new Date().toISOString(); saveConv(c); }
+    }
+    emit({ type: 'done', by: judge, text });
+    res.end();
+  });
+  res.on('close', () => { if (!res.writableEnded) child.kill('SIGTERM'); });
+});
+
 app.post('/ask', (req, res) => {
   const prompt = (req.body?.prompt || '').toString().trim();
   const conversationId = req.body?.conversationId || null;
